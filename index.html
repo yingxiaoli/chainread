@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sepolia 交易查询</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        line-height: 1.5;
+      }
+
+      body {
+        margin: 0;
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
+        min-height: 100vh;
+        background: #f6f8fb;
+        color: #111;
+      }
+
+      .card {
+        margin-top: 5vh;
+        background: #fff;
+        border-radius: 16px;
+        box-shadow: 0 20px 50px rgba(15, 23, 42, 0.1);
+        padding: 32px;
+        width: min(640px, 90vw);
+      }
+
+      h1 {
+        font-size: 1.8rem;
+        margin-top: 0;
+        margin-bottom: 1rem;
+        text-align: center;
+      }
+
+      form {
+        display: flex;
+        gap: 12px;
+        flex-direction: column;
+      }
+
+      label {
+        font-weight: 600;
+      }
+
+      input[type="text"],
+      button {
+        width: 100%;
+        box-sizing: border-box;
+      }
+
+      input[type="text"] {
+        padding: 12px 14px;
+        border: 1px solid #cbd5f5;
+        border-radius: 12px;
+        font-size: 1rem;
+      }
+
+      button {
+        padding: 12px 16px;
+        border: none;
+        border-radius: 12px;
+        background: #6366f1;
+        color: #fff;
+        font-weight: 600;
+        cursor: pointer;
+        font-size: 1rem;
+        transition: background 0.2s ease;
+        display: block;
+      }
+
+      button:disabled {
+        background: #a5b4fc;
+        cursor: not-allowed;
+      }
+
+      #status {
+        margin-top: 1rem;
+        font-size: 0.95rem;
+        color: #475467;
+      }
+
+      .result {
+        margin-top: 1.5rem;
+        border-top: 1px solid #e2e8f0;
+        padding-top: 1.5rem;
+      }
+
+      .result dl {
+        display: grid;
+        grid-template-columns: 130px 1fr;
+        gap: 6px 18px;
+        margin: 0;
+      }
+
+      .result dt {
+        font-weight: 600;
+        color: #475467;
+        text-align: right;
+        padding-right: 6px;
+      }
+
+      .result dd {
+        margin: 0;
+        word-break: break-all;
+      }
+
+      pre {
+        background: rgba(99, 102, 241, 0.08);
+        padding: 10px 12px;
+        border-radius: 10px;
+        font-size: 0.95rem;
+        overflow-x: auto;
+        margin: 0;
+      }
+
+      footer {
+        margin-top: 2rem;
+        font-size: 0.85rem;
+        text-align: center;
+        color: #94a3b8;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #0b1121;
+          color: #f8fafc;
+        }
+
+        .card {
+          background: #111827;
+          box-shadow: 0 25px 60px rgba(0, 0, 0, 0.45);
+        }
+
+        input[type="text"] {
+          background: #0f172a;
+          color: inherit;
+          border-color: #1e293b;
+        }
+
+        .result {
+          border-color: #1e293b;
+        }
+      }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/ethers@6.11.1/dist/ethers.umd.min.js" defer></script>
+    <script defer>
+      document.addEventListener("DOMContentLoaded", () => {
+        const provider = new ethers.JsonRpcProvider("https://sepolia.gateway.tenderly.co");
+        const form = document.querySelector("form");
+        const input = document.querySelector("#txHash");
+        const statusEl = document.querySelector("#status");
+        const resultEl = document.querySelector("#result");
+        const button = form.querySelector("button");
+
+        const formatWei = (value) => {
+          try {
+            return ethers.formatEther(value) + " ETH";
+          } catch {
+            return value?.toString() ?? "";
+          }
+        };
+
+        const parseHexData = (hex) => {
+          if (!hex || hex === "0x" || !ethers.isHexString(hex)) {
+            return {
+              raw: hex || "0x",
+              selector: "-",
+              length: 0,
+              utf8: "无输入数据",
+            };
+          }
+
+          let utf8Text = "";
+          try {
+            utf8Text = ethers.toUtf8String(hex).replace(/\u0000+$/g, "");
+            if (!utf8Text.trim()) {
+              utf8Text = "数据包含非可见字符";
+            }
+          } catch {
+            utf8Text = "不是有效的 UTF-8 文本";
+          }
+
+          const selector = hex.length >= 10 ? hex.slice(0, 10) : "-";
+          const length = ethers.dataLength(hex);
+          return { raw: hex, selector, length, utf8: utf8Text };
+        };
+
+        const computeConfirmations = (tx, receipt, latestBlock) => {
+          if (typeof receipt?.confirmations === "number") {
+            return receipt.confirmations;
+          }
+
+          const blockNum =
+            typeof receipt?.blockNumber === "number"
+              ? receipt.blockNumber
+              : typeof tx?.blockNumber === "number"
+              ? tx.blockNumber
+              : null;
+
+          if (blockNum == null || typeof latestBlock !== "number") {
+            return null;
+          }
+
+          return Math.max(latestBlock - blockNum + 1, 0);
+        };
+
+        const renderTx = (tx, receipt, confirmations) => {
+          if (!tx) {
+            resultEl.innerHTML = "";
+            return;
+          }
+
+          const hexData = parseHexData(tx.data);
+
+          const statusText = receipt
+            ? receipt.status === 1
+              ? "成功"
+              : "失败"
+            : "待确认";
+
+          resultEl.innerHTML = `
+            <div class="result">
+              <h2>交易详情</h2>
+              <dl>
+                <dt>Hash</dt>
+                <dd>${tx.hash}</dd>
+                <dt>状态</dt>
+                <dd>${statusText}</dd>
+                <dt>区块</dt>
+                <dd>${tx.blockNumber ?? "未打包"}</dd>
+                <dt>确认数</dt>
+                <dd>${confirmations ?? "-"}</dd>
+                <dt>发送方</dt>
+                <dd>${tx.from}</dd>
+                <dt>接收方</dt>
+                <dd>${tx.to ?? "合约部署"}</dd>
+                <dt>数额</dt>
+                <dd>${formatWei(tx.value)}</dd>
+                <dt>Gas Price</dt>
+                <dd>${tx.gasPrice ? ethers.formatUnits(tx.gasPrice, "gwei") + " Gwei" : "-"}</dd>
+                <dt>Nonce</dt>
+                <dd>${tx.nonce}</dd>
+                <dt>Gas Used</dt>
+                <dd>${receipt?.gasUsed ? receipt.gasUsed.toString() : "-"}</dd>
+                <dt>输入数据 Bytes</dt>
+                <dd>${hexData.length}</dd>
+                <dt>函数选择器</dt>
+                <dd>${hexData.selector}</dd>
+                <dt>输入 Hex</dt>
+                <dd><pre>${hexData.raw}</pre></dd>
+                <dt>解析结果</dt>
+                <dd><pre>${hexData.utf8}</pre></dd>
+              </dl>
+            </div>
+          `;
+        };
+
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const txHash = input.value.trim();
+          resultEl.innerHTML = "";
+
+          if (!txHash) {
+            statusEl.textContent = "请输入交易 hash";
+            return;
+          }
+
+          statusEl.textContent = "查询中...";
+          button.disabled = true;
+
+          try {
+            const tx = await provider.getTransaction(txHash);
+            if (!tx) {
+              statusEl.textContent = "找不到该交易，请确认 hash 是否正确";
+              return;
+            }
+
+            const receipt = await provider.getTransactionReceipt(txHash);
+            const needsBlockNumber =
+              typeof receipt?.confirmations === "number"
+                ? false
+                : typeof receipt?.blockNumber === "number" || typeof tx.blockNumber === "number";
+            const latestBlock = needsBlockNumber ? await provider.getBlockNumber() : null;
+            const confirmations = computeConfirmations(tx, receipt, latestBlock);
+
+            renderTx(tx, receipt, confirmations);
+            statusEl.textContent = "查询完成";
+          } catch (error) {
+            console.error(error);
+            statusEl.textContent = "查询失败：" + (error?.message ?? "未知错误");
+          } finally {
+            button.disabled = false;
+          }
+        });
+      });
+    </script>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Sepolia 链上交易查询</h1>
+      <form>
+        <label for="txHash">交易 Hash</label>
+        <input
+          id="txHash"
+          type="text"
+          placeholder="0x..."
+          spellcheck="false"
+          autocomplete="off"
+        />
+        <button type="submit">查询</button>
+      </form>
+      <p id="status">输入交易 Hash 并点击查询</p>
+      <section id="result"></section>
+      <footer>数据来源：Sepolia 公共 RPC (https://sepolia.gateway.tenderly.co) · Powered by ethers.js</footer>
+    </main>
+  </body>
+</html>
